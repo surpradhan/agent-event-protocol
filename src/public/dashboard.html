@@ -1377,9 +1377,9 @@ function srcLabel(src) {
   return src.replace(/^[a-z][a-z0-9+\-.]*:\/\//i, '').split('/')[0] || src;
 }
 function esc(s) {
-  // Escapes both quote styles so values are safe in double- AND single-quoted
-  // attribute/inline-handler contexts (e.g. onclick="fn('${esc(id)}')").
-  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  // Escapes backslashes and both quote styles so values are safe in HTML,
+  // attribute, and quoted contexts.
+  return String(s ?? '').replace(/\\/g,'&#92;').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 function ago(iso) {
   const d = Date.now() - new Date(iso).getTime();
@@ -2756,8 +2756,8 @@ async function loadSavedQueries() {
         <span class="cq-name">${esc(q.name)}</span>
         <span class="hint">${esc(q.id)}</span>
         <span class="hint" style="margin-left:auto">${esc(ago(q.created_at))}</span>
-        <button class="btn secondary cq-mini" onclick="runSavedQuery('${esc(q.id)}')">Run</button>
-        <button class="cq-x" title="Delete" onclick="deleteSavedQuery('${esc(q.id)}')">✕</button>
+        <button class="btn secondary cq-mini" data-id="${esc(q.id)}" onclick="runSavedQuery(this.dataset.id)">Run</button>
+        <button class="cq-x" title="Delete" data-id="${esc(q.id)}" onclick="deleteSavedQuery(this.dataset.id)">✕</button>
       </div>`).join('');
   } catch (e) {
     wrap.innerHTML = `<div class="empty">Could not load saved queries (${esc(e.message)}).</div>`;
@@ -3043,7 +3043,7 @@ function renderWebhooks(webhooks) {
         <div class="wh-signing-secret" role="alert">
           <span class="hint">Signing secret (shown once — copy now):</span>
           <span id="wh-secret-${esc(w.id)}">${esc(window._whPendingSecret.secret)}</span>
-          <button id="wh-secret-btn-${esc(w.id)}" class="copy-btn" onclick="whCopySecret('${esc(w.id)}')" aria-label="Copy signing secret" title="Copy signing secret">⎘</button>
+          <button id="wh-secret-btn-${esc(w.id)}" class="copy-btn" data-id="${esc(w.id)}" onclick="whCopySecret(this.dataset.id)" aria-label="Copy signing secret" title="Copy signing secret">⎘</button>
         </div>`;
       window._whPendingSecret = null; // consumed
     }
@@ -3055,18 +3055,21 @@ function renderWebhooks(webhooks) {
           <span class="hint" style="font-size:11px">${esc(ago(w.created_at))}</span>
           <div class="wh-row-actions">
             <button class="${toggleClass}"
-              onclick="whToggleEnabled('${esc(w.id)}', ${!w.enabled})"
+              data-id="${esc(w.id)}" data-enabled="${!w.enabled}"
+              onclick="whToggleEnabled(this.dataset.id, this.dataset.enabled === 'true')"
               aria-label="${esc(toggleLabel)} webhook ${esc(w.id)}">${esc(toggleLabel)}</button>
             <button class="btn-del-wh"
-              onclick="whDelete('${esc(w.id)}')"
+              data-id="${esc(w.id)}"
+              onclick="whDelete(this.dataset.id)"
               aria-label="Delete webhook ${esc(w.id)}">Delete</button>
           </div>
         </div>
         <div style="margin-top:5px;word-break:break-all;font-size:12px;color:var(--ink);cursor:pointer"
              role="button" tabindex="0" 
              aria-label="Webhook ${esc(w.id)}"
-             onclick="loadWebhookDeliveries('${esc(w.id)}')"
-             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();loadWebhookDeliveries('${esc(w.id)}')}"
+             data-id="${esc(w.id)}"
+             onclick="loadWebhookDeliveries(this.dataset.id)"
+             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();loadWebhookDeliveries(this.dataset.id)}"
              title="View deliveries for this webhook">${esc(w.target_url)}</div>
         <div class="hint" style="font-size:11px;margin-top:3px">events: ${types}</div>
         ${secretBanner}

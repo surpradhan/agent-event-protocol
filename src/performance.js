@@ -211,7 +211,9 @@ function summarizePerformance(events, { now = new Date(), limit = 20 } = {}) {
       op_type: `${startType}→${ev.type}`, // e.g. "tool.called→tool.result"
       // Tool ops carry a tool name (prefer the start envelope, fall back to end);
       // task ops have no tool name.
-      name: kind === "tool" ? bucketKey(startPayload.tool ?? endPayload.tool) : null,
+      name: kind === "tool"
+        ? bucketKey(startPayload.tool_name ?? startPayload.tool ?? endPayload.tool_name ?? endPayload.tool)
+        : null,
       // Attribute the operation to the start event's agent/session (where it began).
       source: bucketKey(start.source),
       session_id: bucketKey(start.session_id),

@@ -64,20 +64,31 @@ function resolvePayloadSchema(schemaRef) {
     return null;
   }
 
-  const uriBasename = schemaRef.split("/").pop();
-  const candidate = path.join(payloadSchemasDir, uriBasename);
+  const normalizedRef = String(schemaRef).replace(/\\/g, "/");
+  const uriBasename = normalizedRef.split("/").pop();
+  if (!uriBasename || uriBasename === "." || uriBasename === ".." || uriBasename.includes("/") || uriBasename.includes("\\")) {
+    return null;
+  }
+  const baseDir = path.resolve(payloadSchemasDir);
+  const candidate = path.resolve(baseDir, uriBasename);
+  if (!candidate.startsWith(baseDir + path.sep)) {
+    return null;
+  }
 
   if (!fs.existsSync(candidate)) {
     // Try adding .schema.json suffix if the ref doesn't end with it
     const withSuffix = candidate.endsWith(".schema.json")
       ? null
-      : candidate + ".schema.json";
-    if (!withSuffix || !fs.existsSync(withSuffix)) {
+      : path.resolve(baseDir, uriBasename + ".schema.json");
+    if (!withSuffix || !withSuffix.startsWith(baseDir + path.sep) || !fs.existsSync(withSuffix)) {
       return null;
     }
   }
 
-  const resolvedPath = fs.existsSync(candidate) ? candidate : candidate + ".schema.json";
+  const resolvedPath = fs.existsSync(candidate) ? candidate : path.resolve(baseDir, uriBasename + ".schema.json");
+  if (!resolvedPath.startsWith(baseDir + path.sep)) {
+    return null;
+  }
 
   try {
     const schema = readJson(resolvedPath);

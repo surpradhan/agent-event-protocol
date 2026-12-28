@@ -102,14 +102,27 @@ function jsonlEncoder() {
   });
 }
 
+const PLAIN_NUMBER_RE = /^[+-]?\d+(\.\d+)?$/;
+
+function neutralizeCsvFormula(str, isJson = false) {
+  if (isJson || str.length === 0) return str;
+  const ch = str[0];
+  if ((ch === "=" || ch === "+" || ch === "-" || ch === "@" || ch === "\t" || ch === "\r") && !PLAIN_NUMBER_RE.test(str)) {
+    return "'" + str;
+  }
+  return str;
+}
+
 /**
- * RFC-4180 encode one cell: stringify, and quote (doubling internal quotes) when
- * the value contains a comma, quote, CR or LF.
+ * RFC-4180 encode one cell: stringify, neutralize formula-injection prefixes
+ * for non-JSON scalar values, and quote (doubling internal quotes) when the
+ * value contains a comma, quote, CR or LF.
  * @param {string} value
+ * @param {boolean} [isJson=false]
  * @returns {string}
  */
-function csvCell(value) {
-  const s = String(value);
+function csvCell(value, isJson = false) {
+  const s = neutralizeCsvFormula(String(value), isJson);
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -132,7 +145,7 @@ function csvValue(record, col) {
 
 /**
  * Object-mode Transform that serialises envelopes to RFC-4180 CSV with a leading
- * header row (written once, before the first record).
+ * header row (written once, before the first record or on flush if empty).
  * @returns {import('stream').Transform}
  */
 function csvEncoder() {
@@ -144,14 +157,21 @@ function csvEncoder() {
       try {
         let out = "";
         if (!headerWritten) {
-          out += CSV_COLUMNS.map(csvCell).join(",") + "\r\n";
+          out += CSV_COLUMNS.map((c) => csvCell(c)).join(",") + "\r\n";
           headerWritten = true;
         }
-        out += CSV_COLUMNS.map((col) => csvCell(csvValue(record, col))).join(",") + "\r\n";
+        out += CSV_COLUMNS.map((col) => csvCell(csvValue(record, col), CSV_OBJECT_COLUMNS.has(col))).join(",") + "\r\n";
         cb(null, Buffer.from(out));
       } catch (err) {
         cb(err);
       }
+    },
+    flush(cb) {
+      if (!headerWritten) {
+        headerWritten = true;
+        this.push(Buffer.from(CSV_COLUMNS.map((c) => csvCell(c)).join(",") + "\r\n"));
+      }
+      cb();
     }
   });
 }
