@@ -147,8 +147,16 @@ function summarizePolicyBlocked(events, { now = new Date(), limit = 20 } = {}) {
  * @param {*} value
  * @returns {string}
  */
-function escapeCsvCell(value) {
-  const str = String(value ?? "");
+const PLAIN_NUMBER_RE = /^[+-]?\d+(\.\d+)?$/;
+
+function escapeCsvCell(value, isJson = false) {
+  let str = String(value ?? "");
+  if (!isJson && str.length > 0) {
+    const ch = str[0];
+    if ((ch === "=" || ch === "+" || ch === "-" || ch === "@" || ch === "\t" || ch === "\r") && !PLAIN_NUMBER_RE.test(str)) {
+      str = "'" + str;
+    }
+  }
   if (str.includes(",") || str.includes("\r") || str.includes("\n") || str.includes('"')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -168,15 +176,15 @@ function escapeCsvCell(value) {
  */
 function toCsvAnalytics(rows, fields) {
   if (!Array.isArray(rows) || rows.length === 0) {
-    return fields.map(escapeCsvCell).join(",") + "\n";
+    return fields.map((f) => escapeCsvCell(f)).join(",") + "\n";
   }
-  const header = fields.map(escapeCsvCell).join(",");
+  const header = fields.map((f) => escapeCsvCell(f)).join(",");
   const lines = rows.map((row) => {
     return fields
       .map((f) => {
         const v = row[f];
         if (v !== null && v !== undefined && typeof v === "object") {
-          return escapeCsvCell(JSON.stringify(v));
+          return escapeCsvCell(JSON.stringify(v), true);
         }
         return escapeCsvCell(v);
       })

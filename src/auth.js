@@ -82,21 +82,30 @@ function isProduction() {
  * @returns {boolean}
  */
 function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
   try {
-    const ab = Buffer.from(String(a));
-    const bb = Buffer.from(String(b));
-    if (ab.length !== bb.length) {
-      // Still run timingSafeEqual on same-length slices to avoid early-exit
-      // timing leak, then return false.
-      crypto.timingSafeEqual(
-        Buffer.alloc(ab.length, 0),
-        Buffer.alloc(ab.length, 0)
-      );
-      return false;
-    }
-    return crypto.timingSafeEqual(ab, bb);
+    const ah = crypto.createHash("sha256").update(a, "utf8").digest();
+    const bh = crypto.createHash("sha256").update(b, "utf8").digest();
+    return crypto.timingSafeEqual(ah, bh);
   } catch (_) {
     return false;
+  }
+}
+
+/**
+ * Safely parse a JSON-encoded API key scopes string.
+ * Returns an empty array if the stored value is malformed or not an array.
+ * @param {string|string[]|null|undefined} raw
+ * @returns {string[]}
+ */
+function parseScopes(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== "string" || !raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
   }
 }
 
@@ -220,7 +229,7 @@ function requireApiKey(scope) {
     }
 
     if (scope) {
-      const grantedScopes = JSON.parse(record.scopes || "[]");
+      const grantedScopes = parseScopes(record.scopes);
       if (!grantedScopes.includes(scope)) {
         return res.status(403).json({
           error: `Insufficient scope — key requires '${scope}' permission`,
@@ -232,7 +241,7 @@ function requireApiKey(scope) {
     req.tenant_id      = record.tenant_id;
     req.project_id     = record.project_id || "default";
     req.api_key_id     = record.id;
-    req.api_key_scopes = JSON.parse(record.scopes || "[]");
+    req.api_key_scopes = parseScopes(record.scopes);
     req.api_key_record = record;
 
     next();
@@ -274,7 +283,7 @@ async function requireReadAccess(req, res, next) {
     const record  = await getDb().getApiKeyByHash(keyHash);
 
     if (record && !record.revoked_at) {
-      const scopes = JSON.parse(record.scopes || "[]");
+      const scopes = parseScopes(record.scopes);
       if (scopes.includes("read")) {
         req.tenant_id      = record.tenant_id;
         req.project_id     = record.project_id || "default";
@@ -463,5 +472,7 @@ module.exports = {
   requireReadAccess,
   requireDashboardAuth,
   requireMetricsAuth,
-  requireAdminAuth
+  requireAdminAuth,
+  safeEqual,
+  parseScopes
 };

@@ -305,6 +305,16 @@ class PostgresBackend extends StorageBackend {
     try {
       await client.query("BEGIN");
 
+      const effectiveTenantId = tenantId || "default";
+      const existingSession = await client.query(
+        "SELECT tenant_id FROM sessions WHERE session_id = $1",
+        [event.session_id]
+      );
+      if (existingSession.rows.length > 0 && existingSession.rows[0].tenant_id !== effectiveTenantId) {
+        await client.query("ROLLBACK");
+        return { isDuplicate: false, crossTenantSessionConflict: true };
+      }
+
       const insert = await client.query(
         `INSERT INTO events (
            id, specversion, time, source, type,
@@ -345,7 +355,8 @@ class PostgresBackend extends StorageBackend {
            ($1, $2, $3, $4, $5, 1, $6, $6, $7)
          ON CONFLICT (session_id) DO UPDATE SET
            event_count = sessions.event_count + 1,
-           updated_at  = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
+           updated_at  = GREATEST(sessions.updated_at, EXCLUDED.updated_at)
+         WHERE sessions.tenant_id = EXCLUDED.tenant_id`,
         [
           event.session_id,
           event.trace_id,
@@ -353,7 +364,7 @@ class PostgresBackend extends StorageBackend {
           event.parent_session_id ?? null,
           event.agent_role        ?? null,
           event.time,
-          tenantId || "default"
+          effectiveTenantId
         ]
       );
 
@@ -519,32 +530,39 @@ class PostgresBackend extends StorageBackend {
   }
 
   async getSessionTree(sessionId, tenantId = null) {
-    // Recursive CTE: anchor row (optionally tenant-scoped) + every descendant.
-    // The recursive arm joins children regardless of tenant — byte-identical to
-    // SqliteBackend's getDescendants/getDescendantsTenant.
+    // Recursive CTE: anchor row (optionally tenant-scoped) + every descendant,
+    // constrained to the anchor's tenant, bounded depth (64), and cycle-safe.
     const sql = tenantId
       ? `WITH RECURSIVE descendants AS (
-           SELECT ${SESSION_COLS}
+           SELECT ${SESSION_COLS}, tenant_id, 1 AS depth, ARRAY[session_id] AS visited
            FROM   sessions
            WHERE  session_id = $1 AND tenant_id = $2
            UNION ALL
            SELECT s.session_id, s.trace_id, s.source, s.parent_session_id, s.agent_role,
-                  s.event_count, s.started_at, s.updated_at
+                  s.event_count, s.started_at, s.updated_at,
+                  s.tenant_id, d.depth + 1, d.visited || s.session_id
            FROM   sessions s
            INNER  JOIN descendants d ON s.parent_session_id = d.session_id
+           WHERE  d.depth < 64
+             AND  NOT (s.session_id = ANY(d.visited))
+             AND  s.tenant_id = d.tenant_id
          )
-         SELECT * FROM descendants`
+         SELECT ${SESSION_COLS} FROM descendants`
       : `WITH RECURSIVE descendants AS (
-           SELECT ${SESSION_COLS}
+           SELECT ${SESSION_COLS}, tenant_id, 1 AS depth, ARRAY[session_id] AS visited
            FROM   sessions
            WHERE  session_id = $1
            UNION ALL
            SELECT s.session_id, s.trace_id, s.source, s.parent_session_id, s.agent_role,
-                  s.event_count, s.started_at, s.updated_at
+                  s.event_count, s.started_at, s.updated_at,
+                  s.tenant_id, d.depth + 1, d.visited || s.session_id
            FROM   sessions s
            INNER  JOIN descendants d ON s.parent_session_id = d.session_id
+           WHERE  d.depth < 64
+             AND  NOT (s.session_id = ANY(d.visited))
+             AND  s.tenant_id = d.tenant_id
          )
-         SELECT * FROM descendants`;
+         SELECT ${SESSION_COLS} FROM descendants`;
     const params = tenantId ? [sessionId, tenantId] : [sessionId];
     const { rows } = await this._pool.query(sql, params);
     if (rows.length === 0) return null;
