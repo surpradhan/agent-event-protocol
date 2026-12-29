@@ -38,25 +38,34 @@ function formatSession(row) {
  * tree structure: { session, children: [{ session, children: [...] }] }.
  */
 function buildTree(rows, rootId) {
-  const byId     = {};
-  const byParent = {};
+  const byId     = Object.create(null);
+  const byParent = Object.create(null);
 
   for (const row of rows) {
     byId[row.session_id] = row;
     const parent = row.parent_session_id || null;
-    if (!byParent[parent]) byParent[parent] = [];
-    byParent[parent].push(row.session_id);
+    const key = parent === null ? "__root__" : parent;
+    if (!byParent[key]) byParent[key] = [];
+    byParent[key].push(row.session_id);
   }
 
-  function buildNode(id) {
+  function buildNode(id, visited, depth) {
+    if (!byId[id] || visited.has(id) || depth > 64) return null;
+    visited.add(id);
     const childIds = byParent[id] || [];
+    const children = [];
+    for (const cid of childIds) {
+      const child = buildNode(cid, visited, depth + 1);
+      if (child) children.push(child);
+    }
+    visited.delete(id);
     return {
       session:  formatSession(byId[id]),
-      children: childIds.map(buildNode)
+      children
     };
   }
 
-  return buildNode(rootId);
+  return buildNode(rootId, new Set(), 0);
 }
 
 /**

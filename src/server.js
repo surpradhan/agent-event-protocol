@@ -28,7 +28,8 @@ const {
   requireDashboardAuth,
   requireMetricsAuth,
   requireAdminAuth,
-  generateApiKey
+  generateApiKey,
+  parseScopes
 } = require("./auth");
 const logger                   = require("./logger");
 const {
@@ -193,9 +194,14 @@ app.use((req, res, next) => {
 // per-route auth middleware, available by the time `finish` fires).
 app.use(accessLog);
 
-// Advertise the API version on every response so clients can detect which
-// spec they are talking to without parsing URL structure.
-app.use((_req, res, next) => { res.setHeader("API-Version", "1"); next(); });
+// Advertise the API version and baseline security headers on every response.
+app.use((_req, res, next) => {
+  res.setHeader("API-Version", "1");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+});
 
 // ---------------------------------------------------------------------------
 // Versioned API router — mounted at both "/" (legacy paths) and "/v1".
@@ -218,9 +224,17 @@ const sseClients = new Map(); // Map<tenantId, Map<connectionId, response>>
 // Helpers (pure, no I/O)
 // ---------------------------------------------------------------------------
 
-function escapeCsv(value) {
-  const str = String(value ?? "");
-  if (str.includes(",") || str.includes("\n") || str.includes("\"")) {
+const PLAIN_NUMBER_RE = /^[+-]?\d+(\.\d+)?$/;
+
+function escapeCsv(value, isJson = false) {
+  let str = String(value ?? "");
+  if (!isJson && str.length > 0) {
+    const ch = str[0];
+    if ((ch === "=" || ch === "+" || ch === "-" || ch === "@" || ch === "\t" || ch === "\r") && !PLAIN_NUMBER_RE.test(str)) {
+      str = "'" + str;
+    }
+  }
+  if (str.includes(",") || str.includes("\r") || str.includes("\n") || str.includes("\"")) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
@@ -229,16 +243,16 @@ function escapeCsv(value) {
 function toCsv(events) {
   const headers = ["session_id", "trace_id", "time", "type", "id", "causation_id", "source", "payload"];
   const rows = events.map(e => [
-    e.session_id,
-    e.trace_id,
-    e.time,
-    e.type,
-    e.id,
-    e.causation_id || "",
-    e.source,
-    JSON.stringify(e.payload || {})
+    [e.session_id, false],
+    [e.trace_id, false],
+    [e.time, false],
+    [e.type, false],
+    [e.id, false],
+    [e.causation_id || "", false],
+    [e.source, false],
+    [JSON.stringify(e.payload || {}), true]
   ]);
-  return [headers.join(","), ...rows.map(r => r.map(escapeCsv).join(","))].join("\n");
+  return [headers.join(","), ...rows.map(r => r.map(([val, isJson]) => escapeCsv(val, isJson)).join(","))].join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1503,6 +1517,24 @@ v1.post("/events", requireApiKey("write"), ingestRateLimit, enforceQuota, async 
   await db.incrementCounter("received");
 
   const event = req.body;
+  if (!event || typeof event !== "object" || Array.isArray(event)) {
+    await db.incrementCounter("rejected");
+    pushRejection({
+      event_id:   null,
+      event_type: null,
+      session_id: null,
+      reason:     "schema_invalid",
+      detail:     "Request body must be a JSON object",
+      errors:     ["/ must be object"],
+      tenant_id:  req.tenant_id
+    });
+    return res.status(400).json({
+      accepted: false,
+      error:    "Validation Error",
+      message:  "Request body must be a JSON object",
+      errors:   ["/ must be object"]
+    });
+  }
 
   // ------------------------------------------------------------------
   // Signature verification
@@ -1581,7 +1613,25 @@ v1.post("/events", requireApiKey("write"), ingestRateLimit, enforceQuota, async 
   // ------------------------------------------------------------------
   // Persist
   // ------------------------------------------------------------------
-  const { isDuplicate } = await db.insertEvent(event, req.tenant_id);
+  const { isDuplicate, crossTenantSessionConflict } = await db.insertEvent(event, req.tenant_id);
+
+  if (crossTenantSessionConflict) {
+    await db.incrementCounter("rejected");
+    pushRejection({
+      event_id:   event.id,
+      event_type: sanitizeInput(event.type),
+      session_id: sanitizeInput(event.session_id),
+      reason:     "session_tenant_conflict",
+      detail:     "session_id belongs to another tenant",
+      errors:     null,
+      tenant_id:  req.tenant_id
+    });
+    return res.status(409).json({
+      accepted: false,
+      error:    "Session ID conflict",
+      message:  "session_id belongs to another tenant"
+    });
+  }
 
   if (isDuplicate) {
     await db.incrementCounter("duplicates");
@@ -1692,6 +1742,9 @@ app.post("/admin/keys", requireAdminAuth, async (req, res) => {
   if (!project) {
     return res.status(400).json({ error: `Project not found: '${resolvedProjectId}'` });
   }
+  if (resolvedProjectId !== "default" && project.tenant_id !== tenantId) {
+    return res.status(400).json({ error: `Project '${resolvedProjectId}' belongs to a different tenant` });
+  }
 
   try {
     const result = await generateApiKey({
@@ -1732,7 +1785,7 @@ app.get("/admin/keys", requireAdminAuth, async (_req, res) => {
     tenantId:  k.tenant_id,
     projectId: k.project_id || "default",
     label:     k.label,
-    scopes:    JSON.parse(k.scopes || "[]"),
+    scopes:    parseScopes(k.scopes),
     createdAt: k.created_at,
     revokedAt: k.revoked_at || null,
     active:    !k.revoked_at

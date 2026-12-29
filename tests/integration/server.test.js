@@ -990,7 +990,10 @@ describe("signature canonicalization metrics", () => {
   }
 
   function signedEvent(form, canon) {
-    const event = makeEvent({ payload: { task: "signed", nested: { deep: 1 } } });
+    const event = makeEvent({
+      session_id: "ses_sig_metrics_test",
+      payload: { task: "signed", nested: { deep: 1 } }
+    });
     const value = crypto.createHmac("sha256", SIG_SECRET).update(form(event), "utf8").digest("base64");
     event.signature = { alg: "hmac-sha256", value, canon };
     return event;
@@ -1051,7 +1054,10 @@ describe("per-event signature acceptance — v2 only (issue #65 Phase E)", () =>
   // Sign over `form`; attach the canon marker only when a string is given (pass
   // undefined to OMIT it — simulates a pre-v0.3.0 unmarked emitter).
   function signedEvent(form, canon) {
-    const event = makeEvent({ payload: { task: "v2only", nested: { deep: 1 } } });
+    const event = makeEvent({
+      session_id: "ses_v2only_sig_test",
+      payload: { task: "v2only", nested: { deep: 1 } }
+    });
     const value = crypto.createHmac("sha256", SIG_SECRET).update(form(event), "utf8").digest("base64");
     event.signature = { alg: "hmac-sha256", value };
     if (typeof canon === "string") event.signature.canon = canon;

@@ -108,6 +108,10 @@ class SqliteBackend extends StorageBackend {
       `),
 
       // ----- sessions -----
+      getSessionTenantById: db.prepare(`
+        SELECT tenant_id FROM sessions WHERE session_id = ?
+      `),
+
       upsertSession: db.prepare(`
         INSERT INTO sessions
           (session_id, trace_id, source, parent_session_id, agent_role,
@@ -118,6 +122,7 @@ class SqliteBackend extends StorageBackend {
         ON CONFLICT (session_id) DO UPDATE SET
           event_count = event_count + 1,
           updated_at  = MAX(updated_at, excluded.updated_at)
+        WHERE sessions.tenant_id = excluded.tenant_id
       `),
 
       // Full-access (admin/dashboard)
@@ -181,36 +186,50 @@ class SqliteBackend extends StorageBackend {
         WHERE  session_id = ? AND tenant_id = ?
       `),
 
-      // Recursive CTE: fetch a session and every descendant (all depths). Full-access.
+      // Recursive CTE: fetch a session and every descendant (all depths, bounded & cycle-safe, tenant-isolated).
       getDescendants: db.prepare(`
         WITH RECURSIVE descendants AS (
           SELECT session_id, trace_id, source, parent_session_id, agent_role,
-                 event_count, started_at, updated_at
+                 event_count, started_at, updated_at,
+                 tenant_id, 1 AS depth, ',' || session_id || ',' AS visited_path
           FROM   sessions
           WHERE  session_id = ?
           UNION ALL
           SELECT s.session_id, s.trace_id, s.source, s.parent_session_id, s.agent_role,
-                 s.event_count, s.started_at, s.updated_at
+                 s.event_count, s.started_at, s.updated_at,
+                 s.tenant_id, d.depth + 1, d.visited_path || s.session_id || ','
           FROM   sessions s
           INNER  JOIN descendants d ON s.parent_session_id = d.session_id
+          WHERE  d.depth < 64
+            AND  instr(d.visited_path, ',' || s.session_id || ',') = 0
+            AND  s.tenant_id = d.tenant_id
         )
-        SELECT * FROM descendants
+        SELECT session_id, trace_id, source, parent_session_id, agent_role,
+               event_count, started_at, updated_at
+        FROM   descendants
       `),
 
       // Tenant-scoped descendants CTE
       getDescendantsTenant: db.prepare(`
         WITH RECURSIVE descendants AS (
           SELECT session_id, trace_id, source, parent_session_id, agent_role,
-                 event_count, started_at, updated_at
+                 event_count, started_at, updated_at,
+                 tenant_id, 1 AS depth, ',' || session_id || ',' AS visited_path
           FROM   sessions
           WHERE  session_id = ? AND tenant_id = ?
           UNION ALL
           SELECT s.session_id, s.trace_id, s.source, s.parent_session_id, s.agent_role,
-                 s.event_count, s.started_at, s.updated_at
+                 s.event_count, s.started_at, s.updated_at,
+                 s.tenant_id, d.depth + 1, d.visited_path || s.session_id || ','
           FROM   sessions s
           INNER  JOIN descendants d ON s.parent_session_id = d.session_id
+          WHERE  d.depth < 64
+            AND  instr(d.visited_path, ',' || s.session_id || ',') = 0
+            AND  s.tenant_id = d.tenant_id
         )
-        SELECT * FROM descendants
+        SELECT session_id, trace_id, source, parent_session_id, agent_role,
+               event_count, started_at, updated_at
+        FROM   descendants
       `),
 
       // Full-access
@@ -443,6 +462,12 @@ class SqliteBackend extends StorageBackend {
 
     // Transactional insert: event row + session upsert as a single unit.
     this._insertEventTx = db.transaction((event, tenantId) => {
+      const effectiveTenantId = tenantId || "default";
+      const existingSession = this._stmts.getSessionTenantById.get(event.session_id);
+      if (existingSession && existingSession.tenant_id !== effectiveTenantId) {
+        return { isDuplicate: false, crossTenantSessionConflict: true };
+      }
+
       const row = {
         id:                event.id,
         specversion:       event.specversion || "0.2.0",
@@ -458,7 +483,7 @@ class SqliteBackend extends StorageBackend {
         idempotency_key:   event.idempotency_key   ?? null,
         raw_payload:       JSON.stringify(event),
         ingested_at:       new Date().toISOString(),
-        tenant_id:         tenantId || "default"
+        tenant_id:         effectiveTenantId
       };
 
       const info = this._stmts.insertEvent.run(row);
@@ -476,7 +501,7 @@ class SqliteBackend extends StorageBackend {
         parent_session_id: event.parent_session_id ?? null,
         agent_role:        event.agent_role        ?? null,
         time:              event.time,
-        tenant_id:         tenantId || "default"
+        tenant_id:         effectiveTenantId
       });
 
       return { isDuplicate: false };
